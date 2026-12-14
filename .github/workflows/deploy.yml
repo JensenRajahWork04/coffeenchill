@@ -1,0 +1,80 @@
+name: CI/CD - build, test, publish, deploy
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  FUNCTIONS_IMAGE: st10477718/coffeenchill-functions
+  GATEWAY_IMAGE: st10477718/coffeenchill-gateway
+  # Every run produces a new, traceable version: v3.<run number>  (e.g. v3.12)
+  IMAGE_TAG: v3.${{ github.run_number }}
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore CLDV6212_Poe_Group1_CoffeeNChill.slnx
+
+      - name: Build
+        run: dotnet build CLDV6212_Poe_Group1_CoffeeNChill.slnx --configuration Release --no-restore
+
+      - name: Test
+        run: dotnet test CoffeeNChill.Gateway.Tests/CoffeeNChill.Gateway.Tests.csproj --configuration Release --no-build
+
+  publish-images:
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push Functions image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./CLDV6212_Poe_Group1_CoffeeNChill
+          push: true
+          tags: |
+            ${{ env.FUNCTIONS_IMAGE }}:${{ env.IMAGE_TAG }}
+            ${{ env.FUNCTIONS_IMAGE }}:latest
+
+      - name: Build and push Gateway image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./CoffeeNChill.Gateway
+          push: true
+          tags: |
+            ${{ env.GATEWAY_IMAGE }}:${{ env.IMAGE_TAG }}
+            ${{ env.GATEWAY_IMAGE }}:latest
+
+  deploy:
+    needs: publish-images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to the VPS over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd ~/coffeenchill
+            sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=${{ env.IMAGE_TAG }}/" .env
+            docker compose pull
+            docker compose up -d
+            docker image prune -f
